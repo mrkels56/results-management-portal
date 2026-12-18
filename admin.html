@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Mawo School — Admin</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { font-family: Arial, sans-serif; margin: 0; background: #f4f6f8; color: #222; }
+    header { background: #1b5e20; color: #fff; padding: 12px 16px;
+             display: flex; justify-content: space-between; align-items: center;
+             position: sticky; top: 0; z-index: 5; }
+    header button { background: none; border: 1px solid #fff; color: #fff;
+                    border-radius: 6px; padding: 6px 10px; width: auto; margin: 0; }
+    main { max-width: 760px; margin: auto; padding: 14px; }
+    .card { background: #fff; border-radius: 10px; padding: 14px; margin-bottom: 14px;
+            box-shadow: 0 1px 6px rgba(0,0,0,.08); }
+    h2 { margin: 0 0 10px; font-size: 18px; color: #1b5e20; }
+    h3 { margin: 14px 0 8px; font-size: 15px; }
+    input, select, button { width: 100%; padding: 10px; margin: 4px 0; font-size: 15px;
+                            border: 1px solid #ccc; border-radius: 7px; background: #fff; }
+    button { background: #1b5e20; color: #fff; border: none; font-weight: bold; }
+    button.small { width: auto; padding: 6px 10px; font-size: 13px; }
+    form { margin-bottom: 12px; }
+    .scroll { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid #eee; vertical-align: top; }
+    th { color: #666; font-size: 12px; }
+    .muted { color: #888; font-size: 14px; }
+    .item { padding: 8px 0; border-bottom: 1px solid #eee; font-size: 14px; }
+    .user-row { display: flex; gap: 8px; align-items: center; padding: 8px 0; border-bottom: 1px solid #eee; }
+    .user-row > div { flex: 1; font-size: 14px; }
+    .user-row select { width: 130px; margin: 0; }
+  </style>
+</head>
+<body>
+  <header>
+    <strong>Mawo School — Admin</strong>
+    <button onclick="logout()">Logout</button>
+  </header>
+  <main id="app">Loading…</main>
+
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="js/supabase.js"></script>
+  <script src="js/guard.js"></script>
+  <script>
+    let me = null, classes = [], subjects = [], profiles = [], teachers = [],
+        students = [], assignments = [];
+    const $ = id => document.getElementById(id);
+    const esc = s => String(s ?? '').replace(/[&<>"']/g, c =>
+      ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
+
+    const ROLES = ['admin', 'teacher', 'student', 'parent'];
+
+    function renderShell() {
+      $('app').innerHTML = `
+        <div class="card">
+          <h2>Add Student</h2>
+          <form id="studentForm">
+            <input id="stAdm" placeholder="Admission No" required>
+            <input id="stName" placeholder="Full name" required>
+            <select id="stClass" required></select>
+            <input id="stGuardian" placeholder="Guardian name (optional)">
+            <input id="stPhone" placeholder="Guardian phone (optional)">
+            <input id="stEmail" type="email" placeholder="Student login email (optional)">
+            <button type="submit">Add Student</button>
+          </form>
+        </div>
+
+        <div class="card">
+          <h2>Students</h2>
+          <input id="search" placeholder="Search students..." oninput="renderStudents()">
+          <div id="studentList"></div>
+        </div>
+
+        <div class="card">
+          <h2>Setup</h2>
+          <h3>Add Class</h3>
+          <form id="classForm">
+            <input id="className" placeholder="Class name e.g. JSS 2A" required>
+            <input id="classLevel" placeholder="Level e.g. JSS2" required>
+            <button type="submit">Add Class</button>
+          </form>
+
+          <h3>Add Subject</h3>
+          <form id="subjectForm">
+            <input id="subjectName" placeholder="Subject name" required>
+            <input id="subjectCode" placeholder="Code e.g. MTH" required>
+            <button type="submit">Add Subject</button>
+          </form>
+
+          <h3>Assign Teacher</h3>
+          <form id="assignForm">
+            <select id="asClass" required></select>
+            <select id="asSubject" required></select>
+            <select id="asTeacher" required></select>
+            <button type="submit">Assign Teacher</button>
+          </form>
+          <div id="assignmentList"></div>
+        </div>
+
+        <div class="card">
+          <h2>Publish Results</h2>
+          <input id="pubSession" value="2025/2026" placeholder="Session e.g. 2025/2026">
+          <select id="pubTerm">
+            <option>First</option><option>Second</option><option>Third</option>
+          </select>
+          <button onclick="publishResults()">Publish Submitted Results</button>
+          <p id="pubMsg" class="muted"></p>
+        </div>
+
+        <div class="card">
+          <h2>Users & Roles</h2>
+          <div id="userList"></div>
+        </div>
+      `;
+      $('studentForm').addEventListener('submit', addStudent);
+      $('classForm').addEventListener('submit', addClass);
+      $('subjectForm').addEventListener('submit', addSubject);
+      $('assignForm').addEventListener('submit', assignTeacher);
+    }
+
+    function fillSelect(el, items, valueKey, labelFn, placeholder) {
+      el.innerHTML = (placeholder ? `<option value="">${placeholder}</option>` : '') +
+        items.map(x => `<option value="${x[valueKey]}">${esc(labelFn(x))}</option>`).join('');
+    }
+
+    async function loadAll() {
+      const [c, s, p, st, a] = await Promise.all([
+        db.from('classes').select('*').order('name'),
+        db.from('subjects').select('*').order('name'),
+        db.from('profiles').select('*').order('full_name'),
+        db.from('students')
+          .select('id, admission_no, full_name, guardian_name, guardian_phone, class_id, user_id, classes(name), profiles(email)')
+          .order('full_name'),
+        db.from('class_subjects')
+          .select('id, class_id, subject_id, teacher_id, classes(name), subjects(name), profiles(full_name)')
+          .order('id')
+      ]);
+
+      const err = c.error || s.error || p.error || st.error || a.error;
+      if (err) { alert('Load error: ' + err.message); return; }
+
+      classes = c.data || [];
+      subjects = s.data || [];
+      profiles = p.data || [];
+      teachers = profiles.filter(x => x.role === 'teacher');
+      students = st.data || [];
+      assignments = a.data || [];
+
+      fillSelect($('stClass'), classes, 'id', x => x.name, 'Select class');
+      fillSelect($('asClass'), classes, 'id', x => x.name, 'Class');
+      fillSelect($('asSubject'), subjects, 'id', x => `${x.name} (${x.code})`, 'Subject');
+      fillSelect($('asTeacher'), teachers, 'id',
+        x => `${x.full_name} ${x.email ? '(' + x.email + ')' : ''}`, 'Teacher');
+
+      renderStudents();
+      renderAssignments();
+      renderUsers();
+    }
+
+    function renderStudents() {
+      const q = ($('search')?.value || '').toLowerCase();
+      const list = students.filter(s =>
+        `${s.full_name} ${s.admission_no}`.toLowerCase().includes(q));
+
+      if (!list.length) {
+        $('studentList').innerHTML = '<p class="muted">No students yet.</p>';
+        return;
+      }
+
+      $('studentList').innerHTML = `<div class="scroll"><table>
+        <tr><th>Student</th><th>Class</th><th>Login</th></tr>
+        ${list.map(s => `<tr>
+          <td><strong>${esc(s.full_name)}</strong><br><small>${esc(s.admission_no)}</small></td>
+          <td>${esc(s.classes?.name || '-')}</td>
+          <td>${s.profiles?.email
+            ? esc(s.profiles.email)
+            : (s.user_id
+                ? 'Linked'
+                : `<button class="small" onclick="linkStudent('${s.id}')">Link login</button>`)}
+          </td>
+        </tr>`).join('')}
+      </table></div>`;
+    }
+
+    async function addStudent(e) {
+      e.preventDefault();
+      const admission_no = $('stAdm').value.trim();
+      const full_name = $('stName').value.trim();
+      const class_id = $('stClass').value;
+      const guardian_name = $('stGuardian').value.trim() || null;
+      const guardian_phone = $('stPhone').value.trim() || null;
+      const email = $('stEmail').value.trim().toLowerCase();
+
+      if (!admission_no || !full_name || !class_id)
+        return alert('Fill admission no, name and class.');
+
+      let user_id = null;
+      if (email) {
+        const p = profiles.find(x => (x.email || '').toLowerCase() === email);
+        if (!p) return alert('No account found for ' + email +
+          '. Create it first in Supabase -> Authentication -> Users.');
+        if (p.role !== 'student')
+          return alert('That account role is ' + p.role +
+            '. Change it to student in Users & Roles first.');
+        user_id = p.id;
+      }
+
+      const { error } = await db.from('students').insert({
+        admission_no, full_name, class_id, guardian_name, guardian_phone, user_id
+      });
+      if (error) return alert(error.message);
+
+      $('studentForm').reset();
+      await loadAll();
+    }
+
+    async function linkStudent(id) {
+      const email = (prompt('Student login email:') || '').trim().toLowerCase();
+      if (!email) return;
+
+      const p = profiles.find(x => (x.email || '').toLowerCase() === email);
+      if (!p) return alert('No account found for that email.');
+      if (p.role !== 'student')
+        return alert('Set that account role to student first.');
+
+      const { error } = await db.from('students')
+        .update({ user_id: p.id }).eq('id', id);
+      if (error) return alert(error.message);
+
+      await loadAll();
+    }
+
+    async function addClass(e) {
+      e.preventDefault();
+      const name = $('className').value.trim();
+      const level = $('classLevel').value.trim();
+      if (!name || !level) return;
+
+      const { error } = await db.from('classes').insert({ name, level });
+      if (error) return alert(error.message);
+
+      $('classForm').reset();
+      await loadAll();
+    }
+
+    async function addSubject(e) {
+      e.preventDefault();
+      const name = $('subjectName').value.trim();
+      const code = $('subjectCode').value.trim().toUpperCase();
+      if (!name || !code) return;
+
+      const { error } = await db.from('subjects').insert({ name, code });
+      if (error) return alert(error.message);
+
+      $('subjectForm').reset();
+      await loadAll();
+    }
+
+    async function assignTeacher(e) {
+      e.preventDefault();
+      const class_id = $('asClass').value;
+      const subject_id = $('asSubject').value;
+      const teacher_id = $('asTeacher').value;
+
+      if (!class_id || !subject_id || !teacher_id)
+        return alert('Pick class, subject and teacher.');
+
+      const { error } = await db.from('class_subjects')
+        .upsert({ class_id, subject_id, teacher_id },
+                { onConflict: 'class_id,subject_id' });
+      if (error) return alert(error.message);
+
+      await loadAll();
+    }
+
+    function renderAssignments() {
+      if (!assignments.length) {
+        $('assignmentList').innerHTML = '<p class="muted">No assignments yet.</p>';
+        return;
+      }
+      $('assignmentList').innerHTML = assignments.map(a => `
+        <div class="item">
+          <strong>${esc(a.classes?.name || '')}</strong> ·
+          ${esc(a.subjects?.name || '')} — ${esc(a.profiles?.full_name || 'Unassigned')}
+        </div>`).join('');
+    }
+
+    async function publishResults() {
+      const session = $('pubSession').value.trim();
+      const term = $('pubTerm').value;
+      if (!session) return alert('Enter session.');
+
+      const { data, error } = await db.from('results')
+        .update({ status: 'published' })
+        .eq('session', session)
+        .eq('term', term)
+        .eq('status', 'submitted')
+        .select('id');
+
+      if (error) { $('pubMsg').textContent = error.message; return; }
+      $('pubMsg').textContent = `Published ${data?.length || 0} submitted result row(s).`;
+    }
+
+    function renderUsers() {
+      $('userList').innerHTML = profiles.map(p => `
+        <div class="user-row">
+          <div><strong>${esc(p.full_name)}</strong><br><small>${esc(p.email || '')}</small></div>
+          <select onchange="changeRole('${p.id}', this.value)">
+            ${ROLES.map(r => `<option value="${r}" ${p.role === r ? 'selected' : ''}>${r}</option>`).join('')}
+          </select>
+        </div>`).join('') || '<p class="muted">No users yet.</p>';
+    }
+
+    async function changeRole(id, role) {
+      if (id === me.id && role !== 'admin') {
+        alert('You cannot remove your own admin role.');
+        await loadAll();
+        return;
+      }
+      const { error } = await db.from('profiles').update({ role }).eq('id', id);
+      if (error) { alert(error.message); await loadAll(); return; }
+      await loadAll();
+    }
+
+    (async () => {
+      me = await requireRole('admin');
+      if (!me) return;
+      renderShell();
+      await loadAll();
+    })();
+  </script>
+</body>
+</html>
