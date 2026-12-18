@@ -35,48 +35,93 @@
       { min: 50, grade: 'C' }, { min: 45, grade: 'D' },
       { min: 40, grade: 'E' }, { min: 0,  grade: 'F' }
     ];
-    const gradeFor = t => BOUNDARIES.find(b => t >= b.min).grade;
+    const gradeFor = t => (BOUNDARIES.find(b => t >= b.min) || { grade: '-' }).grade;
 
     (async () => {
-      const profile = await requireRole('student');
-      if (!profile) return;
       const app = document.getElementById('app');
+      try {
+        if (!window.supabase) {
+          app.innerHTML = '<div class="card empty">Error: Supabase CDN script did not load.</div>';
+          return;
+        }
+        if (typeof db === 'undefined') {
+          app.innerHTML = '<div class="card empty">Error: js/supabase.js failed to load.</div>';
+          return;
+        }
+        if (typeof requireRole !== 'function') {
+          app.innerHTML = '<div class="card empty">Error: js/guard.js failed to load.</div>';
+          return;
+        }
 
-      const { data: me } = await db.from('students')
-        .select('id, full_name, admission_no, classes(name)')
-        .eq('user_id', profile.id).single();
+        const { data: sessData } = await db.auth.getSession();
+        if (!sessData.session) {
+          app.innerHTML = '<div class="card empty">Not logged in. <a href="index.html">Go to login</a></div>';
+          return;
+        }
 
-      if (!me) {
-        app.innerHTML = '<div class="card empty">No student record linked to your account yet.</div>';
-        return;
+        const { data: profile, error: pErr } = await db.from('profiles')
+          .select('*').eq('id', sessData.session.user.id).maybeSingle();
+
+        if (pErr) {
+          app.innerHTML = `<div class="card empty">Profile error: ${pErr.message}</div>`;
+          return;
+        }
+        if (!profile) {
+          app.innerHTML = '<div class="card empty">No profile row found for your user.</div>';
+          return;
+        }
+        if (profile.role !== 'student') {
+          app.innerHTML = `<div class="card empty">You are logged in as <b>${profile.role}</b> (${profile.email || ''}), not student.</div>`;
+          return;
+        }
+
+        const { data: me, error: meErr } = await db.from('students')
+          .select('id, full_name, admission_no, classes(name)')
+          .eq('user_id', profile.id)
+          .maybeSingle();
+
+        if (meErr) {
+          app.innerHTML = `<div class="card empty">Student error: ${meErr.message}</div>`;
+          return;
+        }
+        if (!me) {
+          app.innerHTML = `<div class="card empty">No student record linked to ${profile.email}. Ask admin to add you.</div>`;
+          return;
+        }
+
+        const { data: rows, error: rErr } = await db.from('results')
+          .select('ca_score, exam_score, total, subjects(name), session, term')
+          .eq('student_id', me.id).eq('status', 'published');
+
+        if (rErr) {
+          app.innerHTML = `<div class="card empty">Results error: ${rErr.message}</div>`;
+          return;
+        }
+
+        let html = `<div class="card">
+          <strong>${me.full_name}</strong><br>
+          <small>${me.admission_no} · ${me.classes?.name || ''}</small>
+        </div>`;
+
+        if (!rows || rows.length === 0) {
+          html += '<div class="card empty">No published results yet.</div>';
+        } else {
+          html += '<div class="card"><table><tr><th>Subject</th><th>CA</th><th>Exam</th><th>Total</th><th>Grade</th></tr>';
+          rows.forEach(r => {
+            html += `<tr>
+              <td>${r.subjects?.name || ''}</td>
+              <td>${r.ca_score ?? '-'}</td>
+              <td>${r.exam_score ?? '-'}</td>
+              <td>${r.total ?? '-'}</td>
+              <td><strong>${r.total != null ? gradeFor(r.total) : '-'}</strong></td>
+            </tr>`;
+          });
+          html += '</table></div>';
+        }
+        app.innerHTML = html;
+      } catch (err) {
+        app.innerHTML = `<div class="card empty">Exception: ${err.message}</div>`;
       }
-
-      const { data: rows } = await db.from('results')
-        .select('ca_score, exam_score, total, subjects(name), session, term')
-        .eq('student_id', me.id).eq('status', 'published')
-        .order('session', { ascending: false });
-
-      let html = `<div class="card">
-        <strong>${me.full_name}</strong><br>
-        <small>${me.admission_no} · ${me.classes?.name || ''}</small>
-      </div>`;
-
-      if (!rows || rows.length === 0) {
-        html += '<div class="card empty">No published results yet.</div>';
-      } else {
-        html += '<div class="card"><table><tr><th>Subject</th><th>CA<br>(30)</th><th>Exam<br>(70)</th><th>Total</th><th>Grade</th></tr>';
-        rows.forEach(r => {
-          html += `<tr>
-            <td>${r.subjects?.name}</td>
-            <td>${r.ca_score ?? '-'}</td>
-            <td>${r.exam_score ?? '-'}</td>
-            <td>${r.total ?? '-'}</td>
-            <td><strong>${r.total != null ? gradeFor(r.total) : '-'}</strong></td>
-          </tr>`;
-        });
-        html += '</table></div>';
-      }
-      app.innerHTML = html;
     })();
   </script>
 </body>
