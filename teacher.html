@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Mawo School — Teacher</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { font-family: Arial, sans-serif; margin: 0; background: #f4f6f8; color: #222; }
+    header { background: #1b5e20; color: #fff; padding: 12px 16px;
+             display: flex; justify-content: space-between; align-items: center;
+             position: sticky; top: 0; z-index: 5; }
+    header button { background: none; border: 1px solid #fff; color: #fff;
+                    border-radius: 6px; padding: 6px 10px; width: auto; margin: 0; }
+    main { max-width: 640px; margin: auto; padding: 14px; }
+    .card { background: #fff; border-radius: 10px; padding: 14px; margin-bottom: 14px;
+            box-shadow: 0 1px 6px rgba(0,0,0,.08); }
+    h2 { margin: 0 0 10px; font-size: 18px; color: #1b5e20; }
+    input, select, button { width: 100%; padding: 10px; margin: 4px 0; font-size: 15px;
+                            border: 1px solid #ccc; border-radius: 7px; background: #fff; }
+    button { background: #1b5e20; color: #fff; border: none; font-weight: bold; }
+    .muted { color: #888; font-size: 14px; }
+    .row { background: #fff; border: 1px solid #e5e7eb; border-radius: 10px;
+           padding: 12px; margin-bottom: 10px; }
+    .rhead { display: flex; justify-content: space-between; align-items: center;
+             gap: 8px; margin-bottom: 8px; }
+    .rhead small { color: #777; }
+    .rgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .rgrid label { font-size: 12px; color: #555; }
+    .rgrid input { margin-top: 4px; }
+    .tot { margin-top: 8px; font-size: 14px; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 99px;
+             font-size: 12px; background: #eee; white-space: nowrap; }
+    .badge.draft { background: #fff3cd; color: #7a5b00; }
+    .badge.submitted { background: #cfe2ff; color: #084298; }
+    .badge.published { background: #d1e7dd; color: #0f5132; }
+    .badge.new { background: #eee; color: #555; }
+    .actions { position: sticky; bottom: 0; background: #f4f6f8;
+               padding: 10px 0; display: flex; gap: 8px; }
+    .actions button { flex: 1; }
+  </style>
+</head>
+<body>
+  <header>
+    <strong>Mawo School — Teacher</strong>
+    <button onclick="logout()">Logout</button>
+  </header>
+  <main id="app">Loading…</main>
+
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="js/supabase.js"></script>
+  <script src="js/guard.js"></script>
+  <script>
+    let me = null, assignments = [], currentA = null;
+    const $ = id => document.getElementById(id);
+    const esc = s => String(s ?? '').replace(/[&<>"']/g, c =>
+      ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
+
+    const BOUNDARIES = [
+      { min: 70, grade: 'A' }, { min: 60, grade: 'B' },
+      { min: 50, grade: 'C' }, { min: 45, grade: 'D' },
+      { min: 40, grade: 'E' }, { min: 0,  grade: 'F' }
+    ];
+    const gradeFor = t => (BOUNDARIES.find(b => t >= b.min) || { grade: '-' }).grade;
+
+    function renderShell() {
+      $('app').innerHTML = `
+        <div class="card">
+          <h2>Score Entry</h2>
+          <select id="assignment"></select>
+          <input id="session" value="2025/2026" placeholder="Session e.g. 2025/2026">
+          <select id="term">
+            <option>First</option><option>Second</option><option>Third</option>
+          </select>
+          <button onclick="loadSheet()">Load Students</button>
+          <p id="msg" class="muted"></p>
+        </div>
+        <div id="sheet"></div>
+        <div class="actions">
+          <button onclick="saveAll('draft')">Save Drafts</button>
+          <button onclick="saveAll('submit')">Submit for Approval</button>
+        </div>
+      `;
+      $('sheet').addEventListener('input', e => {
+        if (e.target.matches('.ca, .exam')) updateRow(e.target.closest('.row'));
+      });
+    }
+
+    async function loadAssignments() {
+      const { data, error } = await db.from('class_subjects')
+        .select('id, class_id, subject_id, classes(name), subjects(name)')
+        .eq('teacher_id', me.id);
+
+      if (error) { alert(error.message); return; }
+
+      assignments = data || [];
+      if (!assignments.length) {
+        $('assignment').innerHTML = '<option value="">No class/subject assigned</option>';
+        $('msg').textContent = 'Ask admin to assign you a class and subject.';
+        return;
+      }
+
+      $('assignment').innerHTML = assignments.map(a =>
+        `<option value="${a.id}">${esc(a.classes?.name || '')} — ${esc(a.subjects?.name || '')}</option>`
+      ).join('');
+
+      await loadSheet();
+    }
+
+    async function loadSheet() {
+      const id = $('assignment').value;
+      currentA = assignments.find(a => a.id === id);
+      const msg = $('msg');
+      if (!currentA) return;
+
+      const session = $('session').value.trim();
+      const term = $('term').value;
+      if (!session) return alert('Enter session (e.g. 2025/2026).');
+
+      msg.textContent = 'Loading…';
+
+      const { data: students, error: se } = await db.from('students')
+        .select('id, full_name, admission_no')
+        .eq('class_id', currentA.class_id)
+        .order('full_name');
+
+      if (se) { msg.textContent = se.message; return; }
+
+      if (!students || !students.length) {
+        $('sheet').innerHTML = '<div class="card muted">No students in this class yet.</div>';
+        msg.textContent = '';
+        return;
+      }
+
+      const ids = students.map(s => s.id);
+      const { data: results, error: re } = await db.from('results')
+        .select('student_id, ca_score, exam_score, total, status')
+        .eq('subject_id', currentA.subject_id)
+        .eq('session', session)
+        .eq('term', term)
+        .in('student_id', ids);
+
+      if (re) { msg.textContent = re.message; return; }
+
+      const map = {};
+      (results || []).forEach(r => { map[r.student_id] = r; });
+
+      $('sheet').innerHTML = students.map(s => {
+        const r = map[s.id] || {};
+        const status = r.status || 'new';
+        const ca = r.ca_score ?? '';
+        const exam = r.exam_score ?? '';
+        const total = r.total ?? null;
+        const disabled = status === 'published' ? 'disabled' : '';
+        const label = {
+          draft: 'Draft', submitted: 'Submitted',
+          published: 'Published', new: 'Not saved'
+        }[status] || status;
+
+        return `<div class="row" data-sid="${s.id}">
+          <div class="rhead">
+            <div><strong>${esc(s.full_name)}</strong><br><small>${esc(s.admission_no)}</small></div>
+            <span class="badge ${status}">${label}</span>
+          </div>
+          <div class="rgrid">
+            <label>CA (30)
+              <input class="ca" type="number" min="0" max="30" step="0.5" value="${ca}" ${disabled}>
+            </label>
+            <label>Exam (70)
+              <input class="exam" type="number" min="0" max="70" step="0.5" value="${exam}" ${disabled}>
+            </label>
+          </div>
+          <div class="tot">
+            Total: <b class="totVal">${total == null ? '-' : total}</b> ·
+            Grade: <b class="gradeVal">${total == null ? '-' : gradeFor(Number(total))}</b>
+          </div>
+        </div>`;
+      }).join('');
+
+      msg.textContent = '';
+    }
+
+    function updateRow(row) {
+      const caRaw = row.querySelector('.ca').value.trim();
+      const examRaw = row.querySelector('.exam').value.trim();
+      const ca = caRaw === '' ? null : Number(caRaw);
+      const exam = examRaw === '' ? null : Number(examRaw);
+
+      let total = null;
+      if (ca !== null || exam !== null) total = (ca || 0) + (exam || 0);
+
+      row.querySelector('.totVal').textContent = total == null ? '-' : total;
+      row.querySelector('.gradeVal').textContent = total == null ? '-' : gradeFor(total);
+    }
+
+    async function saveAll(mode) {
+      if (!currentA) return alert('Choose assignment and load students first.');
+
+      const session = $('session').value.trim();
+      const term = $('term').value;
+      const rows = Array.from(document.querySelectorAll('#sheet .row'));
+      const payload = [];
+      const errs = [];
+
+      for (const row of rows) {
+        const caEl = row.querySelector('.ca');
+        const examEl = row.querySelector('.exam');
+        if (caEl.disabled) continue;
+
+        const name = row.querySelector('strong').textContent;
+        const caRaw = caEl.value.trim();
+        const examRaw = examEl.value.trim();
+        if (caRaw === '' && examRaw === '') continue;
+
+        const ca = caRaw === '' ? null : Number(caRaw);
+        const exam = examRaw === '' ? null : Number(examRaw);
+
+        if (ca !== null && (isNaN(ca) || ca < 0 || ca > 30))
+          errs.push(`${name}: CA must be 0–30`);
+        if (exam !== null && (isNaN(exam) || exam < 0 || exam > 70))
+          errs.push(`${name}: Exam must be 0–70`);
+        if (mode === 'submit' && (ca === null || exam === null))
+          errs.push(`${name}: enter both CA and Exam before submitting`);
+
+        payload.push({
+          student_id: row.dataset.sid,
+          subject_id: currentA.subject_id,
+          session, term,
+          ca_score: ca,
+          exam_score: exam,
+          status: mode === 'submit' ? 'submitted' : 'draft',
+          entered_by: me.id
+        });
+      }
+
+      if (errs.length) return alert(errs.join('\n'));
+      if (!payload.length) return alert('Enter at least one score.');
+
+      const { error } = await db.from('results')
+        .upsert(payload, { onConflict: 'student_id,subject_id,session,term' });
+
+      if (error) return alert(error.message);
+
+      await loadSheet();
+      $('msg').textContent = mode === 'submit' ? 'Submitted for approval.' : 'Draft saved.';
+    }
+
+    (async () => {
+      me = await requireRole('teacher');
+      if (!me) return;
+      renderShell();
+      await loadAssignments();
+    })();
+  </script>
+</body>
+</html>

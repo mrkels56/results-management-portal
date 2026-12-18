@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Mawo School — My Results</title>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 0; background: #f4f6f8; }
+    header { background: #1b5e20; color: #fff; padding: 14px 16px;
+             display: flex; justify-content: space-between; align-items: center; }
+    main { padding: 16px; max-width: 640px; margin: auto; }
+    .card { background: #fff; border-radius: 10px; padding: 16px;
+            box-shadow: 0 1px 6px rgba(0,0,0,.08); margin-bottom: 14px; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { padding: 8px 6px; border-bottom: 1px solid #eee; text-align: left; }
+    th { font-size: 13px; color: #666; }
+    .empty { color: #888; text-align: center; padding: 24px; }
+  </style>
+</head>
+<body>
+  <header>
+    <strong>Mawo School</strong>
+    <button onclick="logout()"
+            style="background:none;border:1px solid #fff;color:#fff;
+                   border-radius:6px;padding:6px 10px;">Logout</button>
+  </header>
+  <main id="app">Loading…</main>
+
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="js/supabase.js"></script>
+  <script src="js/guard.js"></script>
+  <script>
+    const BOUNDARIES = [
+      { min: 70, grade: 'A' }, { min: 60, grade: 'B' },
+      { min: 50, grade: 'C' }, { min: 45, grade: 'D' },
+      { min: 40, grade: 'E' }, { min: 0,  grade: 'F' }
+    ];
+    const gradeFor = t => BOUNDARIES.find(b => t >= b.min).grade;
+
+    (async () => {
+      const profile = await requireRole('student');
+      if (!profile) return;
+      const app = document.getElementById('app');
+
+      const { data: me } = await db.from('students')
+        .select('id, full_name, admission_no, classes(name)')
+        .eq('user_id', profile.id).single();
+
+      if (!me) {
+        app.innerHTML = '<div class="card empty">No student record linked to your account yet.</div>';
+        return;
+      }
+
+      const { data: rows } = await db.from('results')
+        .select('ca_score, exam_score, total, subjects(name), session, term')
+        .eq('student_id', me.id).eq('status', 'published')
+        .order('session', { ascending: false });
+
+      let html = `<div class="card">
+        <strong>${me.full_name}</strong><br>
+        <small>${me.admission_no} · ${me.classes?.name || ''}</small>
+      </div>`;
+
+      if (!rows || rows.length === 0) {
+        html += '<div class="card empty">No published results yet.</div>';
+      } else {
+        html += '<div class="card"><table><tr><th>Subject</th><th>CA<br>(30)</th><th>Exam<br>(70)</th><th>Total</th><th>Grade</th></tr>';
+        rows.forEach(r => {
+          html += `<tr>
+            <td>${r.subjects?.name}</td>
+            <td>${r.ca_score ?? '-'}</td>
+            <td>${r.exam_score ?? '-'}</td>
+            <td>${r.total ?? '-'}</td>
+            <td><strong>${r.total != null ? gradeFor(r.total) : '-'}</strong></td>
+          </tr>`;
+        });
+        html += '</table></div>';
+      }
+      app.innerHTML = html;
+    })();
+  </script>
+</body>
+</html>
